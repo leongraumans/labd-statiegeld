@@ -6,8 +6,9 @@ After=network.target
 Type=simple
 User=pi
 WorkingDirectory=/home/pi/labd-statiegeld
-Environment=ADMIN_USERNAME=admin
-Environment=ADMIN_PASSWORD=changeme
+# Admin auth is optional: set both to enable login on /admin (leave empty to skip auth).
+Environment=ADMIN_USERNAME=
+Environment=ADMIN_PASSWORD=
 Environment=API_KEY=statiegeld-scanner
 Environment=SECRET_KEY=changeme-to-a-random-string
 ExecStart=/home/pi/labd-statiegeld/.venv/bin/uvicorn statiegeld.main:app --host 0.0.0.0 --port 8000 --workers 2

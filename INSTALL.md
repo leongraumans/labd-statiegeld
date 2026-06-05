@@ -85,6 +85,19 @@ Edit both `systemd/statiegeld-web.service` and `systemd/statiegeld-scanner.servi
 
 Use `uv run python -m statiegeld.scanner --list` to find the correct device path.
 
+#### Admin authentication (optional)
+
+The `/admin` panel is open by default. To require a login, set **both**
+`ADMIN_USERNAME` and `ADMIN_PASSWORD` in `systemd/statiegeld-web.service`:
+
+```ini
+Environment=ADMIN_USERNAME=admin
+Environment=ADMIN_PASSWORD=a-strong-password
+```
+
+If either is left empty, the login is skipped and `/admin` is accessible
+without credentials.
+
 ### 7. Install and start services
 
 First, install task:
