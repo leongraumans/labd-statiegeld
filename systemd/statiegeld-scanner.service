@@ -8,7 +8,7 @@ Type=simple
 User=root
 WorkingDirectory=/home/pi/labd-statiegeld
 Environment=API_KEY=statiegeld-scanner
-ExecStart=/home/pi/labd-statiegeld/.venv/bin/python -m statiegeld.scanner --device /dev/input/event0
+ExecStart=/home/pi/labd-statiegeld/.venv/bin/python -m statiegeld.scanner --device /dev/input/event0 --cooldown 1.5
 Restart=always
 RestartSec=5
 

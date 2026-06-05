@@ -14,6 +14,7 @@ Requires: pip install evdev (only on the Pi)
 import argparse
 import os
 import sys
+import time
 
 import httpx
 
@@ -37,7 +38,8 @@ KEY_ENTER = 28
 
 
 def list_devices():
-    from evdev import InputDevice, list_devices as evdev_list
+    from evdev import InputDevice
+    from evdev import list_devices as evdev_list
 
     devices = [InputDevice(path) for path in evdev_list()]
     if not devices:
@@ -47,23 +49,32 @@ def list_devices():
         print(f"  {dev.path}: {dev.name} ({dev.phys})")
 
 
-def scan_loop(device_path: str, api_url: str, api_key: str):
+def scan_loop(device_path: str, api_url: str, api_key: str, cooldown: float = 1.0):
     from evdev import InputDevice, ecodes
 
     device = InputDevice(device_path)
     device.grab()  # exclusive access, prevents ghost keyboard input
     print(f"Scanner active on {device.path}: {device.name}")
     print(f"Scans will be sent to {api_url}")
+    print(f"Cooldown: {cooldown}s between identical scans")
 
     headers = {"X-Api-Key": api_key}
     barcode = ""
+    last_scan_times: dict[str, float] = {}
+
     try:
         for event in device.read_loop():
             if event.type != ecodes.EV_KEY or event.value != 1:  # key-down only
                 continue
-
             key = event.code
             if key == KEY_ENTER and barcode:
+                now = time.monotonic()
+                last = last_scan_times.get(barcode, 0)
+                if now - last < cooldown:
+                    print(f"  {barcode} -> skipped (cooldown {cooldown}s)")
+                    barcode = ""
+                    continue
+                last_scan_times[barcode] = now
                 response = httpx.post(
                     api_url, json={"barcode": barcode}, headers=headers
                 )
@@ -89,6 +100,12 @@ def main():
     )
     parser.add_argument("--url", default=DEFAULT_URL, help="API URL")
     parser.add_argument("--api-key", default=DEFAULT_API_KEY, help="API key")
+    parser.add_argument(
+        "--cooldown",
+        type=float,
+        default=1.0,
+        help="Minimum seconds between identical scans (default: 1.0)",
+    )
     args = parser.parse_args()
 
     try:
@@ -106,7 +123,7 @@ def main():
         print("Specify a device with --device, or use --list to see available devices.")
         sys.exit(1)
 
-    scan_loop(args.device, args.url, args.api_key)
+    scan_loop(args.device, args.url, args.api_key, args.cooldown)
 
 
 if __name__ == "__main__":
