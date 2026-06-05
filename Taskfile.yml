@@ -26,7 +26,7 @@ tasks:
     cmds:
       - uv run python -m statiegeld.seed
 
-  reset:
+  reset_db:
     desc: Delete the database and start fresh
     cmds:
       - rm -f statiegeld.db
@@ -37,6 +37,8 @@ tasks:
       - uv run ruff format .
       - uv run ruff check --fix .
 
+  # --- Service management (Raspberry Pi) ---
+
   install-services:
     desc: Install systemd services on Raspberry Pi
     cmds:
@@ -45,3 +47,52 @@ tasks:
       - sudo systemctl daemon-reload
       - sudo systemctl enable statiegeld-web statiegeld-scanner
       - sudo systemctl start statiegeld-web statiegeld-scanner
+
+  uninstall-services:
+    desc: Stop, disable and remove the systemd services
+    cmds:
+      - sudo systemctl stop statiegeld-web statiegeld-scanner
+      - sudo systemctl disable statiegeld-web statiegeld-scanner
+      - sudo rm -f /etc/systemd/system/statiegeld-web.service
+      - sudo rm -f /etc/systemd/system/statiegeld-scanner.service
+      - sudo systemctl daemon-reload
+
+  restart:
+    desc: Restart the systemd services (e.g. after code changes)
+    cmds:
+      - sudo systemctl restart statiegeld-web statiegeld-scanner
+
+  start:
+    desc: Start the systemd services
+    cmds:
+      - sudo systemctl start statiegeld-web statiegeld-scanner
+
+  stop:
+    desc: Stop the systemd services
+    cmds:
+      - sudo systemctl stop statiegeld-web statiegeld-scanner
+
+  status:
+    desc: Show the status of the systemd services
+    cmds:
+      - sudo systemctl status statiegeld-web statiegeld-scanner
+
+  logs:
+    desc: Follow logs for both services
+    cmds:
+      - sudo journalctl -u statiegeld-web -u statiegeld-scanner -f
+
+  logs-web:
+    desc: Follow logs for the web service
+    cmds:
+      - sudo journalctl -u statiegeld-web -f
+
+  logs-scanner:
+    desc: Follow logs for the scanner service
+    cmds:
+      - sudo journalctl -u statiegeld-scanner -f
+
+  find-scanner:
+    desc: List input devices to find the barcode scanner path
+    cmds:
+      - uv run python -m statiegeld.scanner --list

@@ -63,7 +63,8 @@ uv pip install evdev
 Plug in the USB barcode scanner, then:
 
 ```bash
-uv run python -m statiegeld.scanner --list
+task find-scanner
+# or: uv run python -m statiegeld.scanner --list
 ```
 
 This will show something like:
@@ -127,12 +128,10 @@ sudo systemctl start statiegeld-web statiegeld-scanner
 
 ```bash
 # Check service status
-sudo systemctl status statiegeld-web
-sudo systemctl status statiegeld-scanner
+task status
 
-# Check logs
-sudo journalctl -u statiegeld-web -f
-sudo journalctl -u statiegeld-scanner -f
+# Check logs (both services, or use task logs-web / task logs-scanner)
+task logs
 ```
 
 The web interface is now available at `http://<pi-ip>:8000`.
@@ -159,10 +158,10 @@ Just scan items with the barcode scanner. Each scan is automatically registered.
 
 ```bash
 # View service logs
-sudo journalctl -u statiegeld-scanner -f
+task logs-scanner
 
 # Restart services after code changes
-sudo systemctl restart statiegeld-web statiegeld-scanner
+task restart
 
 # Add a scan manually (server must be running)
 task scan -- --barcode 5449000000996
@@ -171,8 +170,8 @@ task scan -- --barcode 5449000000996
 task fake-scan -- --count 20
 
 # Reset the database
-task reset
-sudo systemctl restart statiegeld-web
+task reset_db
+task restart
 ```
 
 ## Troubleshooting
@@ -191,6 +190,6 @@ When a barcode is not in the database, it will be logged but ignored. Add new pr
 
 ```bash
 # Nuclear option: reset everything
-task reset
-sudo systemctl restart statiegeld-web
+task reset_db
+task restart
 ```

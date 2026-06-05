@@ -29,8 +29,22 @@ task dev        # Start dev server at http://localhost:8000
 | `task scan -- --barcode <ean>` | Add a single scan                 |
 | `task fake-scan -- --count 10` | Simulate random scans             |
 | `task seed`                    | Seed database with known products |
-| `task reset`                   | Delete the database               |
-| `task install-services`        | Install systemd services on Pi    |
+| `task reset_db`                | Delete the database               |
+
+## Service management (Raspberry Pi)
+
+| Command                   | Description                              |
+| ------------------------- | ---------------------------------------- |
+| `task install-services`   | Install & start the systemd services     |
+| `task restart`            | Restart both services (after changes)    |
+| `task start`              | Start both services                      |
+| `task stop`               | Stop both services                       |
+| `task status`             | Show status of both services             |
+| `task logs`               | Follow logs for both services            |
+| `task logs-web`           | Follow logs for the web service          |
+| `task logs-scanner`       | Follow logs for the scanner service      |
+| `task uninstall-services` | Stop, disable & remove the services      |
+| `task find-scanner`       | List input devices to find the scanner   |
 
 ## How it works
 
