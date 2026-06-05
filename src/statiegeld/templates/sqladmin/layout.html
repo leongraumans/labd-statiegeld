@@ -22,7 +22,7 @@
           {{ display_menu(admin._menu, request) }}
         </div>
       </nav>
-      {% if admin.authentication_backend %}
+      {% if admin.authentication_backend and admin.authentication_backend.auth_enabled %}
       <a href="{{ request.url_for('admin:logout') }}" class="nav-link m-2 px-2"
          style="color: #777; font-size: 0.875rem; text-decoration: none; display: flex; align-items: center; gap: 8px;">
         <i class="fa fa-sign-out" style="width: 20px; text-align: center;"></i>

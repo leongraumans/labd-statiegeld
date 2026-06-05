@@ -6,6 +6,8 @@ from statiegeld.config import ADMIN_AUTH_ENABLED, ADMIN_PASSWORD, ADMIN_USERNAME
 
 
 class AdminAuth(AuthenticationBackend):
+    auth_enabled = ADMIN_AUTH_ENABLED
+
     async def login(self, request: Request) -> bool:
         if not ADMIN_AUTH_ENABLED:
             return True
