@@ -1,55 +1,41 @@
 """Fake barcode scanner — simulates scans via the API."""
 
 import argparse
-import os
+import logging
 import random
 import time
 
-import httpx
+import httpx2
 
+from statiegeld.config import get_settings
+from statiegeld.scanner import send_scan
 from statiegeld.seed import KNOWN_PRODUCTS
 
-DEFAULT_URL = "http://localhost:8000/api/scan"
-DEFAULT_API_KEY = os.environ.get("API_KEY", "statiegeld-scanner")
 
-
-def main():
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    logging.getLogger("httpx2").setLevel(logging.WARNING)
     parser = argparse.ArgumentParser(description="Simulate barcode scans")
     parser.add_argument("--barcode", help="Specific barcode to scan")
+    parser.add_argument("--count", type=int, default=5, help="Number of scans (default: 5)")
     parser.add_argument(
-        "--count", type=int, default=5, help="Number of scans (default: 5)"
+        "--interval", type=float, default=1.0, help="Seconds between scans (default: 1.0)"
     )
-    parser.add_argument(
-        "--interval",
-        type=float,
-        default=1.0,
-        help="Seconds between scans (default: 1.0)",
-    )
-    parser.add_argument("--url", default=DEFAULT_URL, help="API URL")
-    parser.add_argument("--api-key", default=DEFAULT_API_KEY, help="API key")
+    parser.add_argument("--url", help="API URL (default: API_URL setting)")
     args = parser.parse_args()
+    settings = get_settings()
+    url = args.url or settings.api_url
 
-    barcodes = [p[0] for p in KNOWN_PRODUCTS]
-    headers = {"X-Api-Key": args.api_key}
+    barcodes = [barcode for barcode, _, _ in KNOWN_PRODUCTS]
+    headers = {"X-Api-Key": settings.require_api_key()}
 
-    print(f"Fake scanner started — {args.count} scans to {args.url}")
-    for i in range(args.count):
-        barcode = args.barcode or random.choice(barcodes)
-        response = httpx.post(args.url, json={"barcode": barcode}, headers=headers)
-        data = response.json()
-
-        if data.get("status") == "ok":
-            print(
-                f"  [{i + 1}/{args.count}] {barcode} -> {data['product']} (+€{data['deposit']:.2f})"
-            )
-        else:
-            print(
-                f"  [{i + 1}/{args.count}] {barcode} -> {data.get('detail', data.get('message', 'Error'))}"
-            )
-
-        if i < args.count - 1:
-            time.sleep(args.interval)
-
+    print(f"Fake scanner started — {args.count} scans to {url}")
+    with httpx2.Client(headers=headers, timeout=10.0) as client:
+        for i in range(args.count):
+            barcode = args.barcode or random.choice(barcodes)  # noqa: S311
+            send_scan(client, url, barcode)
+            if i < args.count - 1:
+                time.sleep(args.interval)
     print("Done!")
 
 

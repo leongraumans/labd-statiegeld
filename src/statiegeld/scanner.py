@@ -1,43 +1,31 @@
 """Barcode scanner service — reads a USB barcode scanner via evdev.
 
-This script only runs on Linux (Raspberry Pi). It reads keyboard events
-from the scanner device and sends each scanned barcode to the API.
+Only runs on Linux (Raspberry Pi): it reads key events from the scanner device and posts each
+scanned barcode to the API.
 
 Usage:
-    uv run python -m statiegeld.scanner
-    uv run python -m statiegeld.scanner --device /dev/input/event0
-    uv run python -m statiegeld.scanner --list
+    uv run statiegeld-scanner --device /dev/input/event0
+    uv run statiegeld-scanner --list
 
-Requires: pip install evdev (only on the Pi)
+Requires the `scanner` extra: uv sync --extra scanner
 """
 
 import argparse
-import os
+import logging
 import sys
 import time
 
-import httpx
+import httpx2
 
-DEFAULT_URL = "http://localhost:8000/api/scan"
-DEFAULT_API_KEY = os.environ.get("API_KEY", "statiegeld-scanner")
+from statiegeld.config import get_settings
 
-# evdev key code to character mapping (digits + Enter)
-KEY_MAP = {
-    2: "1",
-    3: "2",
-    4: "3",
-    5: "4",
-    6: "5",
-    7: "6",
-    8: "7",
-    9: "8",
-    10: "9",
-    11: "0",
-}
-KEY_ENTER = 28
+logger = logging.getLogger(__name__)
+
+# Scanners emit barcodes as a burst of key presses; anything longer than a GTIN is garbage.
+MAX_BARCODE_LENGTH = 14
 
 
-def list_devices():
+def list_devices() -> None:
     from evdev import InputDevice
     from evdev import list_devices as evdev_list
 
@@ -49,57 +37,63 @@ def list_devices():
         print(f"  {dev.path}: {dev.name} ({dev.phys})")
 
 
-def scan_loop(device_path: str, api_url: str, api_key: str, cooldown: float = 1.0):
+def send_scan(client: httpx2.Client, api_url: str, barcode: str) -> None:
+    try:
+        response = client.post(api_url, json={"barcode": barcode})
+        data = response.json()
+    except (httpx2.HTTPError, ValueError) as exc:
+        logger.error("%s -> request failed: %s", barcode, exc)
+        return
+
+    if response.is_success:
+        logger.info("%s -> %s (+€%.2f)", barcode, data["product"], data["deposit"])
+    else:
+        logger.warning("%s -> HTTP %s: %s", barcode, response.status_code, data.get("detail"))
+
+
+def scan_loop(device_path: str, api_url: str, api_key: str, cooldown: float) -> None:
     from evdev import InputDevice, ecodes
+
+    digit_keys = {getattr(ecodes, f"KEY_{d}"): str(d) for d in range(10)}
 
     device = InputDevice(device_path)
     device.grab()  # exclusive access, prevents ghost keyboard input
-    print(f"Scanner active on {device.path}: {device.name}")
-    print(f"Scans will be sent to {api_url}")
-    print(f"Cooldown: {cooldown}s between identical scans")
+    logger.info("Scanner active on %s: %s", device.path, device.name)
+    logger.info("Scans will be sent to %s (cooldown %ss)", api_url, cooldown)
 
-    headers = {"X-Api-Key": api_key}
     barcode = ""
     last_scan_times: dict[str, float] = {}
-
-    try:
-        for event in device.read_loop():
-            if event.type != ecodes.EV_KEY or event.value != 1:  # key-down only
-                continue
-            key = event.code
-            if key == KEY_ENTER and barcode:
-                now = time.monotonic()
-                last = last_scan_times.get(barcode, 0)
-                if now - last < cooldown:
-                    print(f"  {barcode} -> skipped (cooldown {cooldown}s)")
-                    barcode = ""
+    with httpx2.Client(headers={"X-Api-Key": api_key}, timeout=10.0) as client:
+        try:
+            for event in device.read_loop():
+                if event.type != ecodes.EV_KEY or event.value != 1:  # key-down only
                     continue
-                last_scan_times[barcode] = now
-                response = httpx.post(
-                    api_url, json={"barcode": barcode}, headers=headers
-                )
-                data = response.json()
-                if data["status"] == "ok":
-                    print(f"  {barcode} -> {data['product']} (+€{data['deposit']:.2f})")
+                if event.code in digit_keys:
+                    barcode = (barcode + digit_keys[event.code])[-MAX_BARCODE_LENGTH:]
+                    continue
+                if event.code != ecodes.KEY_ENTER or not barcode:
+                    continue
+
+                now = time.monotonic()
+                if now - last_scan_times.get(barcode, float("-inf")) < cooldown:
+                    logger.info("%s -> skipped (cooldown %ss)", barcode, cooldown)
                 else:
-                    print(f"  {barcode} -> {data['message']}")
+                    last_scan_times[barcode] = now
+                    send_scan(client, api_url, barcode)
                 barcode = ""
-            elif key in KEY_MAP:
-                barcode += KEY_MAP[key]
-    except KeyboardInterrupt:
-        print("\nScanner stopped.")
-    finally:
-        device.ungrab()
+        except KeyboardInterrupt:
+            logger.info("Scanner stopped.")
+        finally:
+            device.ungrab()
 
 
-def main():
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    logging.getLogger("httpx2").setLevel(logging.WARNING)
     parser = argparse.ArgumentParser(description="USB barcode scanner service")
     parser.add_argument("--device", help="Input device path (e.g. /dev/input/event0)")
-    parser.add_argument(
-        "--list", action="store_true", help="List available input devices"
-    )
-    parser.add_argument("--url", default=DEFAULT_URL, help="API URL")
-    parser.add_argument("--api-key", default=DEFAULT_API_KEY, help="API key")
+    parser.add_argument("--list", action="store_true", help="List available input devices")
+    parser.add_argument("--url", help="API URL (default: API_URL setting)")
     parser.add_argument(
         "--cooldown",
         type=float,
@@ -111,19 +105,21 @@ def main():
     try:
         import evdev  # noqa: F401
     except ImportError:
-        print("evdev is not installed. Install with: pip install evdev")
-        print("(evdev only works on Linux/Raspberry Pi)")
-        sys.exit(1)
+        sys.exit("evdev is not installed (Linux only). Install with: uv sync --extra scanner")
 
     if args.list:
         list_devices()
         return
-
     if not args.device:
-        print("Specify a device with --device, or use --list to see available devices.")
-        sys.exit(1)
+        sys.exit("Specify a device with --device, or use --list to see available devices.")
 
-    scan_loop(args.device, args.url, args.api_key, args.cooldown)
+    settings = get_settings()
+    scan_loop(
+        args.device,
+        args.url or settings.api_url,
+        settings.require_api_key(),
+        args.cooldown,
+    )
 
 
 if __name__ == "__main__":
