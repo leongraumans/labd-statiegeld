@@ -1,23 +1,25 @@
-from pathlib import Path
+from collections.abc import Iterator
+from sqlite3 import Connection as SQLiteConnection
+from typing import Any
 
 from sqlalchemy import create_engine, event
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import Session, sessionmaker
 
+from statiegeld.config import get_settings
 from statiegeld.models import Base
 
-DB_PATH = Path(__file__).parent.parent.parent / "statiegeld.db"
-DATABASE_URL = f"sqlite:///{DB_PATH}"
-
-engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
+engine = create_engine(
+    f"sqlite:///{get_settings().database_path}",
+    connect_args={"check_same_thread": False},
+)
 
 
 @event.listens_for(engine, "connect")
-def _set_sqlite_pragmas(dbapi_conn, connection_record):
+def _set_sqlite_pragmas(dbapi_conn: SQLiteConnection, _connection_record: Any) -> None:
     """Tune SQLite for performance on Raspberry Pi (SD card I/O)."""
     cursor = dbapi_conn.cursor()
-    cursor.execute(
-        "PRAGMA busy_timeout=5000"
-    )  # 5 sec wait on lock (set first to avoid lock errors)
+    # busy_timeout goes first so the remaining pragmas don't fail on a locked database.
+    cursor.execute("PRAGMA busy_timeout=5000")
     cursor.execute("PRAGMA foreign_keys=ON")
     cursor.execute("PRAGMA journal_mode=WAL")
     cursor.execute("PRAGMA synchronous=NORMAL")
@@ -29,13 +31,10 @@ def _set_sqlite_pragmas(dbapi_conn, connection_record):
 SessionLocal = sessionmaker(bind=engine)
 
 
-def init_db():
+def init_db() -> None:
     Base.metadata.create_all(bind=engine)
 
 
-def get_db():
-    db = SessionLocal()
-    try:
+def get_db() -> Iterator[Session]:
+    with SessionLocal() as db:
         yield db
-    finally:
-        db.close()
