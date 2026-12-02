@@ -1,8 +1,11 @@
+import logging
+
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
 
 from statiegeld.database import SessionLocal, init_db
 from statiegeld.models import Product, ProductType
+
+logger = logging.getLogger(__name__)
 
 KNOWN_PRODUCTS = [
     # Cans (€0.15)
@@ -30,27 +33,28 @@ KNOWN_PRODUCTS = [
 ]
 
 
-def seed():
+def seed() -> int:
+    """Insert the known products that are missing; returns how many were added."""
     init_db()
-    db = SessionLocal()
-    try:
-        added = 0
-        for barcode, name, product_type in KNOWN_PRODUCTS:
-            exists = db.execute(
-                select(Product).where(Product.barcode == barcode)
-            ).scalar_one_or_none()
-            if not exists:
-                try:
-                    db.add(Product(barcode=barcode, name=name, type=product_type))
-                    db.flush()
-                    added += 1
-                except IntegrityError:
-                    db.rollback()
+    with SessionLocal() as db:
+        existing = set(db.scalars(select(Product.barcode)))
+        missing = [
+            Product(barcode=barcode, name=name, type=product_type)
+            for barcode, name, product_type in KNOWN_PRODUCTS
+            if barcode not in existing
+        ]
+        db.add_all(missing)
         db.commit()
-        print(f"{added} products added ({len(KNOWN_PRODUCTS) - added} already existed)")
-    finally:
-        db.close()
+    logger.info(
+        "%d products added (%d already existed)", len(missing), len(KNOWN_PRODUCTS) - len(missing)
+    )
+    return len(missing)
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    seed()
 
 
 if __name__ == "__main__":
-    seed()
+    main()
