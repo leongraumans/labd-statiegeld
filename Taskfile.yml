@@ -1,5 +1,9 @@
 version: "3"
 
+vars:
+  # Local development fallback, used only when neither the shell nor .env provides API_KEY.
+  DEV_ENV: 'if [ -z "${API_KEY:-}" ] && ! grep -qs "^API_KEY=." .env; then export API_KEY=dev-only-insecure-api-key; fi;'
+
 tasks:
   install:
     desc: Install all dependencies
@@ -7,35 +11,53 @@ tasks:
       - uv sync
 
   dev:
-    desc: Start the development server
+    desc: Start the development server with auto-reload
     cmds:
-      - uv run python run.py
+      - '{{.DEV_ENV}} uv run uvicorn statiegeld.main:app --reload --host 127.0.0.1 --port 8000'
 
   scan:
     desc: Add a scan manually (e.g. task scan -- --barcode 5449000000996)
     cmds:
-      - uv run python -m statiegeld.fake_scanner --count 1 {{.CLI_ARGS}}
+      - '{{.DEV_ENV}} uv run statiegeld-fake-scanner --count 1 {{.CLI_ARGS}}'
 
   fake-scan:
     desc: Simulate multiple barcode scans (e.g. task fake-scan -- --count 10)
     cmds:
-      - uv run python -m statiegeld.fake_scanner {{.CLI_ARGS}}
+      - '{{.DEV_ENV}} uv run statiegeld-fake-scanner {{.CLI_ARGS}}'
 
   seed:
     desc: Seed the database with known products
     cmds:
-      - uv run python -m statiegeld.seed
+      - uv run statiegeld-seed
 
   reset_db:
     desc: Delete the database and start fresh
     cmds:
-      - rm -f statiegeld.db
+      - rm -f statiegeld.db statiegeld.db-shm statiegeld.db-wal
 
   format:
     desc: Format codebase with ruff
     cmds:
       - uv run ruff format .
       - uv run ruff check --fix .
+
+  lint:
+    desc: Lint, format-check and type-check the codebase
+    cmds:
+      - uv run ruff check .
+      - uv run ruff format --check .
+      - uv run ty check
+
+  test:
+    desc: Run the test suite
+    cmds:
+      - uv run pytest {{.CLI_ARGS}}
+
+  check:
+    desc: Run lint and tests
+    cmds:
+      - task: lint
+      - task: test
 
   # --- Service management (Raspberry Pi) ---
 
@@ -95,4 +117,4 @@ tasks:
   find-scanner:
     desc: List input devices to find the barcode scanner path
     cmds:
-      - uv run python -m statiegeld.scanner --list
+      - uv run statiegeld-scanner --list
