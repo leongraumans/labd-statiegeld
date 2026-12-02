@@ -5,12 +5,16 @@ Requires=statiegeld-web.service
 
 [Service]
 Type=simple
-User=root
+User=pi
+# Membership of the input group is enough to read /dev/input/event*; no root needed.
+SupplementaryGroups=input
 WorkingDirectory=/home/pi/labd-statiegeld
-Environment=API_KEY=statiegeld-scanner
-ExecStart=/home/pi/labd-statiegeld/.venv/bin/python -m statiegeld.scanner --device /dev/input/event0 --cooldown 1.5
+ExecStart=/home/pi/labd-statiegeld/.venv/bin/statiegeld-scanner --device /dev/input/event0 --cooldown 1.5
 Restart=always
 RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
 
 [Install]
 WantedBy=multi-user.target
