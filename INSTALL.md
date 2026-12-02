@@ -4,7 +4,7 @@
 
 - Raspberry Pi (3/4/5) with Raspberry Pi OS
 - USB barcode scanner
-- Python 3.13
+- Python 3.14 (uv installs it automatically)
 - [uv](https://docs.astral.sh/uv/) package manager
 - [Task](https://taskfile.dev/) task runner (optional, but recommended)
 
@@ -14,9 +14,8 @@
 # Install dependencies
 uv sync
 
-# Start the dev server
+# Start the dev server (uses a development-only API key unless .env sets one)
 task dev
-# or: uv run python main.py
 
 # In another terminal, simulate some scans
 task fake-scan -- --count 10
@@ -52,11 +51,21 @@ cd statiegeld
 ### 4. Install Python dependencies
 
 ```bash
-uv sync
-
-# evdev is needed for the barcode scanner (Linux only)
-uv pip install evdev
+# The scanner extra installs evdev (Linux only)
+uv sync --extra scanner
 ```
+
+### 4b. Configure secrets
+
+```bash
+cp .env.example .env
+chmod 600 .env
+# Generate an API key and paste it into .env:
+python3 -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+Both services read `.env` from the project directory. The web service refuses to start
+without an `API_KEY`.
 
 ### 5. Find your barcode scanner device
 
@@ -64,7 +73,7 @@ Plug in the USB barcode scanner, then:
 
 ```bash
 task find-scanner
-# or: uv run python -m statiegeld.scanner --list
+# or: uv run statiegeld-scanner --list
 ```
 
 This will show something like:
@@ -79,21 +88,22 @@ Note the `/dev/input/eventX` path for your scanner.
 
 Edit both `systemd/statiegeld-web.service` and `systemd/statiegeld-scanner.service` before copying them. Update the following fields to match your setup:
 
-- `User` — your Pi username (e.g. `pi`)
+- `User` — your Pi username (e.g. `pi`); the scanner runs as this user with the `input` group
 - `WorkingDirectory` — the full path to the cloned repo (e.g. `/home/pi/Projects/labd-statiegeld`)
 - `ExecStart` — must point to the `.venv/bin/` inside that same directory
 - `--device` (scanner only) — the correct device path for your barcode scanner
 
-Use `uv run python -m statiegeld.scanner --list` to find the correct device path.
+Use `uv run statiegeld-scanner --list` to find the correct device path.
 
 #### Admin authentication (optional)
 
 The `/admin` panel is open by default. To require a login, set **both**
-`ADMIN_USERNAME` and `ADMIN_PASSWORD` in `systemd/statiegeld-web.service`:
+`ADMIN_USERNAME` and `ADMIN_PASSWORD` in `.env`, plus a `SECRET_KEY` so logins survive restarts:
 
 ```ini
-Environment=ADMIN_USERNAME=admin
-Environment=ADMIN_PASSWORD=a-strong-password
+ADMIN_USERNAME=admin
+ADMIN_PASSWORD=a-strong-password
+SECRET_KEY=<output of secrets.token_urlsafe(32)>
 ```
 
 If either is left empty, the login is skipped and `/admin` is accessible
@@ -178,13 +188,15 @@ task restart
 
 ### Scanner not working
 
-- Check the device path: `uv run python -m statiegeld.scanner --list`
-- The scanner service runs as root (needed for `/dev/input` access)
+- Check the device path: `uv run statiegeld-scanner --list`
+- The scanner service needs the `input` group for `/dev/input` access (`SupplementaryGroups=input`)
+- `evdev is not installed`: run `uv sync --extra scanner`
 - Check logs: `sudo journalctl -u statiegeld-scanner -f`
 
 ### Unknown barcodes
 
-When a barcode is not in the database, it will be logged but ignored. Add new products via `/products` or `/admin`.
+When a barcode is not in the database or on Open Food Facts, it is stored as an UNKNOWN product
+(no deposit) and shown in a warning bar. Fix its type via `/admin`, or add products via `/products`.
 
 ### Database issues
 

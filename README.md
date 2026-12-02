@@ -7,17 +7,20 @@ on a Raspberry Pi, keeps count, and provides a printable overview each month.
 
 ## Stack
 
-- **FastAPI** + **SQLite** (SQLAlchemy)
+- **Python 3.14**, managed with **uv**
+- **FastAPI** + **Pydantic v2** + **SQLite** (SQLAlchemy 2, typed models)
 - **Jinja2** templates with Lab Digital branding
 - **SQLAdmin** panel at `/admin`
 - **Open Food Facts** API for automatic product lookup
 - **evdev** for USB barcode scanner input (Linux/Pi only)
+- **ruff**, **ty** and **pytest** for linting, type checking and tests
 
 ## Quick start
 
 ```bash
 task install    # Install dependencies
 task dev        # Start dev server at http://localhost:8000
+task check      # Lint, type-check and run the tests
 ```
 
 ## Commands
@@ -30,6 +33,9 @@ task dev        # Start dev server at http://localhost:8000
 | `task fake-scan -- --count 10` | Simulate random scans             |
 | `task seed`                    | Seed database with known products |
 | `task reset_db`                | Delete the database               |
+| `task lint`                    | Ruff + ty                         |
+| `task test`                    | Run the test suite                |
+| `task check`                   | Lint and test                     |
 
 ## Service management (Raspberry Pi)
 
@@ -55,17 +61,21 @@ task dev        # Start dev server at http://localhost:8000
 4. **Admin** (`/admin`): manage products, sessions, and scans. Fix UNKNOWN product types
    here
 
-## Security
+## Configuration
 
-| Variable         | Default              | Description                  |
-| ---------------- | -------------------- | ---------------------------- |
-| `ADMIN_USERNAME` | `admin`              | Admin panel login            |
-| `ADMIN_PASSWORD` | `statiegeld`         | Admin panel password         |
-| `API_KEY`        | `statiegeld-scanner` | Required header for scan API |
-| `SECRET_KEY`     | random               | Session cookie signing       |
+Settings are read from environment variables or a `.env` file in the project root (see
+[`.env.example`](.env.example)).
 
-The scan API requires an `X-Api-Key` header. Change defaults via environment variables
-on the Pi.
+| Variable         | Default                          | Description                                    |
+| ---------------- | -------------------------------- | ---------------------------------------------- |
+| `API_KEY`        | _required_ (min. 16 chars)       | Shared secret for the scan API (`X-Api-Key`)   |
+| `ADMIN_USERNAME` | empty                            | Set together with the password to protect /admin |
+| `ADMIN_PASSWORD` | empty                            | Admin panel password                           |
+| `SECRET_KEY`     | random per process               | Signs the admin session cookie                 |
+| `API_URL`        | `http://localhost:8000/api/scan` | Where the scanner sends barcodes               |
+| `DATABASE_PATH`  | `./statiegeld.db`                | SQLite database file                           |
+
+`task dev` and the fake scanner fall back to a development-only API key when none is set.
 
 ## Raspberry Pi deployment
 
