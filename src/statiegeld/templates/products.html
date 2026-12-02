@@ -3,8 +3,8 @@
 <h1>Products</h1>
 
 <form method="post" action="/products" class="product-form">
-    <input type="text" name="barcode" placeholder="Barcode" required>
-    <input type="text" name="name" placeholder="Product name" required>
+    <input type="text" name="barcode" placeholder="Barcode" inputmode="numeric" pattern="[0-9]{6,14}" title="6-14 digits" required>
+    <input type="text" name="name" placeholder="Product name" maxlength="255" required>
     <select name="type" required>
         <option value="can">Can</option>
         <option value="bottle">Bottle</option>
@@ -41,7 +41,7 @@
                     <span class="badge badge-unknown">Unknown</span>
                     {% endif %}
                 </td>
-                <td class="mono" style="text-align:right">&euro;{{ "%.2f"|format(p.deposit) }}</td>
+                <td class="mono" style="text-align:right">{{ p.deposit | euro }}</td>
             </tr>
             {% endfor %}
         </tbody>

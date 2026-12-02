@@ -40,9 +40,9 @@
         onbekend type</span
       >
       {% if unknown_count == 1 %}
-      <a href="/admin/product/edit/{{ unknown_products[0].id }}" class="alert-action">Type aanpassen</a>
+      <a href="/admin/product/edit/{{ first_unknown_id }}" class="alert-action">Type aanpassen</a>
       {% else %}
-      <a href="/admin/product/list?search=Unknown" class="alert-action">Bekijken</a>
+      <a href="/admin/product/list?type=UNKNOWN" class="alert-action">Bekijken</a>
       {% endif %}
     </div>
     {% endif %}

@@ -1,332 +1,171 @@
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
-from time import monotonic
-
-from fastapi import Depends, FastAPI, Form, Header, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
-from fastapi.staticfiles import StaticFiles
-from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel
-from sqladmin import Admin, BaseView, ModelView, expose
-from sqlalchemy import select
-from sqlalchemy.orm import Session
-from starlette.middleware.gzip import GZipMiddleware
+from secrets import compare_digest
+from typing import Annotated, Any
 from zoneinfo import ZoneInfo
 
-from statiegeld.auth import AdminAuth
-from statiegeld.config import API_KEY, SECRET_KEY
-from statiegeld.database import engine, get_db, init_db
-from statiegeld.models import Product, ProductType, Scan
-from statiegeld.models import Session as ScanSession
-from statiegeld.openfoodfacts import lookup as off_lookup
+from fastapi import Depends, FastAPI, Form, Header, HTTPException, Request, status
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from sqlalchemy.orm import Session
+from starlette.middleware.gzip import GZipMiddleware
+
+from statiegeld import services
+from statiegeld.admin import setup_admin
+from statiegeld.config import get_settings
+from statiegeld.database import SessionLocal, engine, get_db, init_db
+from statiegeld.models import ProductType
+from statiegeld.schemas import ProductForm, ScanRequest, ScanResponse
 from statiegeld.seed import seed
 
 BASE_DIR = Path(__file__).parent
+TZ = ZoneInfo("Europe/Amsterdam")
+NL_MONTHS = [
+    "januari",
+    "februari",
+    "maart",
+    "april",
+    "mei",
+    "juni",
+    "juli",
+    "augustus",
+    "september",
+    "oktober",
+    "november",
+    "december",
+]
+NL_WEEKDAYS = ["maandag", "dinsdag", "woensdag", "donderdag", "vrijdag", "zaterdag", "zondag"]
+
+settings = get_settings()
+
+DbSession = Annotated[Session, Depends(get_db)]
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
+async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
+    settings.require_api_key()  # fail fast instead of rejecting every scan
     init_db()
     seed()
     yield
 
 
-app = FastAPI(lifespan=lifespan)
+app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(GZipMiddleware, minimum_size=500)
 app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
-templates = Jinja2Templates(directory=BASE_DIR / "templates")
+setup_admin(app, engine, settings)
 
 
 @app.middleware("http")
-async def static_cache_headers(request: Request, call_next):
-    """Add Cache-Control headers to static file responses."""
+async def security_headers(
+    request: Request, call_next: Callable[[Request], Awaitable[Response]]
+) -> Response:
     response = await call_next(request)
     if request.url.path.startswith("/static/"):
         response.headers["Cache-Control"] = "public, max-age=86400"
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
     return response
 
 
-TZ = ZoneInfo("Europe/Amsterdam")
+# --- Templating ---
 
 
 def to_local(dt: datetime) -> datetime:
-    """Convert a UTC datetime to Amsterdam local time."""
+    """Convert a UTC datetime to Amsterdam local time; SQLite returns naive UTC values."""
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=UTC)
     return dt.astimezone(TZ)
 
 
-def nl_datetime(dt: datetime) -> str:
-    """Format a datetime in Dutch format: 02 april 2026, 14:35."""
-    months = [
-        "",
-        "januari",
-        "februari",
-        "maart",
-        "april",
-        "mei",
-        "juni",
-        "juli",
-        "augustus",
-        "september",
-        "oktober",
-        "november",
-        "december",
-    ]
+def nl_datetime(dt: datetime | None, *, weekday: bool = False) -> str:
+    """Format a datetime in Dutch, e.g. "2 april 2026, 14:35" or "donderdag 2 april 2026, 14:35"."""
+    if dt is None:
+        return "-"
     local = to_local(dt)
-    return f"{local.day} {months[local.month]} {local.year}, {local.strftime('%H:%M')}"
+    formatted = f"{local.day} {NL_MONTHS[local.month - 1]} {local.year}, {local:%H:%M}"
+    return f"{NL_WEEKDAYS[local.weekday()]} {formatted}" if weekday else formatted
 
 
-templates.env.filters["nl_datetime"] = nl_datetime
+def euro(amount: Decimal) -> str:
+    return f"€{amount:.2f}".replace(".", ",")
 
 
-_unknown_cache: dict = {"products": [], "expires": 0.0}
-_UNKNOWN_CACHE_TTL = 30  # seconds
+def unknown_products_context(_request: Request) -> dict[str, Any]:
+    with SessionLocal() as db:
+        ids = services.unknown_product_ids(db)
+    return {"unknown_count": len(ids), "first_unknown_id": ids[0] if ids else None}
 
 
-def invalidate_unknown_cache():
-    """Force the next get_unknown_products() call to hit the database."""
-    _unknown_cache["expires"] = 0.0
-
-
-def get_unknown_products(db: Session) -> list[Product]:
-    now = monotonic()
-    if now < _unknown_cache["expires"]:
-        return _unknown_cache["products"]
-    products = (
-        db.execute(select(Product).where(Product.type == ProductType.UNKNOWN))
-        .scalars()
-        .all()
-    )
-    _unknown_cache["products"] = products
-    _unknown_cache["expires"] = now + _UNKNOWN_CACHE_TTL
-    return products
-
-
-def render(request: Request, template: str, db: Session, context: dict = {}):
-    unknown_products = get_unknown_products(db)
-    return templates.TemplateResponse(
-        template,
-        {
-            "request": request,
-            **context,
-            "unknown_count": len(unknown_products),
-            "unknown_products": unknown_products,
-        },
-    )
-
-
-# --- Admin panel at /admin ---
-
-
-class ProductAdmin(ModelView, model=Product):
-    column_list = [Product.id, Product.barcode, Product.name, Product.type]
-    column_searchable_list = [Product.barcode, Product.name]
-    column_default_sort = ("id", True)
-    page_size = 50
-    icon = "fa-solid fa-wine-bottle"
-
-
-class SessionAdmin(ModelView, model=ScanSession):
-    column_list = [
-        ScanSession.id,
-        ScanSession.started_at,
-        ScanSession.closed_at,
-        ScanSession.is_active,
-    ]
-    column_default_sort = ("id", True)
-    page_size = 50
-    icon = "fa-solid fa-database"
-
-
-class ScanAdmin(ModelView, model=Scan):
-    column_list = [Scan.id, Scan.session_id, Scan.product_id, Scan.scanned_at]
-    column_default_sort = ("id", True)
-    page_size = 50
-    icon = "fa-solid fa-barcode"
-
-
-class HomeLink(BaseView):
-    name = "Home"
-    icon = "fa-solid fa-arrow-left"
-
-    @expose("/home", methods=["GET"])
-    async def home(self, request: Request):
-        return RedirectResponse(url="/")
-
-
-admin = Admin(
-    app,
-    engine,
-    authentication_backend=AdminAuth(SECRET_KEY),
-    templates_dir=str(BASE_DIR / "templates"),
+templates = Jinja2Templates(
+    directory=BASE_DIR / "templates", context_processors=[unknown_products_context]
 )
-admin.add_view(ProductAdmin)
-admin.add_view(SessionAdmin)
-admin.add_view(ScanAdmin)
-admin.add_base_view(HomeLink)
-
-
-def find_or_lookup_product(barcode: str, db: Session) -> Product:
-    """Find a product in the DB, or look it up via Open Food Facts, or create as UNKNOWN."""
-    product = db.execute(
-        select(Product).where(Product.barcode == barcode)
-    ).scalar_one_or_none()
-    if product:
-        return product
-
-    result = off_lookup(barcode)
-    if result:
-        product = Product(barcode=barcode, name=result["name"], type=result["type"])
-    else:
-        product = Product(
-            barcode=barcode, name=f"Unknown ({barcode})", type=ProductType.UNKNOWN
-        )
-
-    db.add(product)
-    db.commit()
-    db.refresh(product)
-    invalidate_unknown_cache()
-    return product
-
-
-def get_or_create_active_session(db: Session) -> ScanSession:
-    session = db.execute(
-        select(ScanSession).where(ScanSession.is_active)
-    ).scalar_one_or_none()
-    if not session:
-        session = ScanSession()
-        db.add(session)
-        db.commit()
-        db.refresh(session)
-    return session
+templates.env.filters["nl_datetime"] = nl_datetime
+templates.env.filters["euro"] = euro
 
 
 # --- HTML routes ---
 
 
-@app.get("/", response_class=HTMLResponse)
-async def index():
-    return RedirectResponse(url="/session", status_code=302)
+@app.get("/")
+def index() -> RedirectResponse:
+    return RedirectResponse(url="/session", status_code=status.HTTP_302_FOUND)
 
 
 @app.get("/session", response_class=HTMLResponse)
-async def session_page(request: Request, db: Session = Depends(get_db)):
-    active_session = get_or_create_active_session(db)
-    scans = (
-        db.execute(select(Scan).where(Scan.session_id == active_session.id))
-        .scalars()
-        .all()
-    )
-
-    cans = [s for s in scans if s.product.type == ProductType.CAN]
-    bottles = [s for s in scans if s.product.type == ProductType.BOTTLE]
-    unknown = [s for s in scans if s.product.type == ProductType.UNKNOWN]
-    total_cans = len(cans) * ProductType.CAN.deposit
-    total_bottles = len(bottles) * ProductType.BOTTLE.deposit
-    total = total_cans + total_bottles
-
-    now = to_local(datetime.now(UTC))
-
-    return render(
+def session_page(request: Request, db: DbSession) -> HTMLResponse:
+    active_session = services.get_or_create_active_session(db)
+    return templates.TemplateResponse(
         request,
         "session.html",
-        db,
         {
             "session": active_session,
-            "cans": len(cans),
-            "bottles": len(bottles),
-            "unknown": len(unknown),
-            "total_cans": total_cans,
-            "total_bottles": total_bottles,
-            "total": total,
-            "now": now,
+            "totals": services.session_totals(db, active_session.id),
+            "deposits": {t: t.deposit for t in ProductType},
+            "now": datetime.now(UTC),
         },
     )
 
 
 @app.post("/session/close")
-async def close_session(db: Session = Depends(get_db)):
-    active_session = get_or_create_active_session(db)
-    active_session.is_active = False
-    active_session.closed_at = datetime.now(UTC)
-    db.commit()
-    return RedirectResponse(url="/session", status_code=303)
+def close_session(db: DbSession) -> RedirectResponse:
+    services.close_active_session(db)
+    return RedirectResponse(url="/session", status_code=status.HTTP_303_SEE_OTHER)
 
 
 @app.get("/history", response_class=HTMLResponse)
-async def history_page(request: Request, db: Session = Depends(get_db)):
-    sessions = (
-        db.execute(
-            select(ScanSession)
-            .where(not ScanSession.is_active)
-            .order_by(ScanSession.closed_at.desc())
-        )
-        .scalars()
-        .all()
-    )
-
-    session_data = []
-    for s in sessions:
-        cans = len([scan for scan in s.scans if scan.product.type == ProductType.CAN])
-        bottles = len(
-            [scan for scan in s.scans if scan.product.type == ProductType.BOTTLE]
-        )
-        total = cans * ProductType.CAN.deposit + bottles * ProductType.BOTTLE.deposit
-        session_data.append(
-            {"session": s, "cans": cans, "bottles": bottles, "total": total}
-        )
-
-    return render(request, "history.html", db, {"sessions": session_data})
+def history_page(request: Request, db: DbSession) -> HTMLResponse:
+    summaries = services.closed_session_summaries(db)
+    return templates.TemplateResponse(request, "history.html", {"sessions": summaries})
 
 
 @app.get("/products", response_class=HTMLResponse)
-async def products_page(request: Request, db: Session = Depends(get_db)):
-    products = db.execute(select(Product).order_by(Product.name)).scalars().all()
-    return render(request, "products.html", db, {"products": products})
+def products_page(request: Request, db: DbSession) -> HTMLResponse:
+    return templates.TemplateResponse(
+        request, "products.html", {"products": services.list_products(db)}
+    )
 
 
 @app.post("/products")
-async def add_product(
-    barcode: str = Form(...),
-    name: str = Form(...),
-    type: str = Form(...),
-    db: Session = Depends(get_db),
-):
-    exists = db.execute(
-        select(Product).where(Product.barcode == barcode)
-    ).scalar_one_or_none()
-    if not exists:
-        db.add(Product(barcode=barcode, name=name, type=ProductType(type)))
-        db.commit()
-        invalidate_unknown_cache()
-    return RedirectResponse(url="/products", status_code=303)
+def add_product(form: Annotated[ProductForm, Form()], db: DbSession) -> RedirectResponse:
+    services.add_product(db, form.barcode, form.name, form.type)
+    return RedirectResponse(url="/products", status_code=status.HTTP_303_SEE_OTHER)
 
 
-# --- JSON API for scanner ---
+# --- JSON API for the scanner ---
 
 
-class ScanRequest(BaseModel):
-    barcode: str
-
-
-def verify_api_key(x_api_key: str = Header()):
-    if x_api_key != API_KEY:
-        raise HTTPException(status_code=401, detail="Invalid API key")
+def verify_api_key(x_api_key: Annotated[str, Header()]) -> None:
+    expected = settings.require_api_key()
+    if not compare_digest(x_api_key.encode(), expected.encode()):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid API key")
 
 
 @app.post("/api/scan", dependencies=[Depends(verify_api_key)])
-async def api_scan(scan_req: ScanRequest, db: Session = Depends(get_db)):
-    active_session = get_or_create_active_session(db)
-    product = find_or_lookup_product(scan_req.barcode, db)
-
-    scan = Scan(session_id=active_session.id, product_id=product.id)
-    db.add(scan)
-    db.commit()
-    return {
-        "status": "ok",
-        "product": product.name,
-        "type": product.type.value,
-        "deposit": product.deposit,
-    }
+def api_scan(scan_req: ScanRequest, db: DbSession) -> ScanResponse:
+    product = services.record_scan(db, scan_req.barcode)
+    return ScanResponse(product=product.name, type=product.type, deposit=product.deposit)
